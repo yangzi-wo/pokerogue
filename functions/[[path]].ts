@@ -4,7 +4,7 @@ async function proxyWithFallback(urls: string[], contentTypeHint?: string): Prom
     try {
       const res = await fetch(upstream, {
         headers: {
-          "User-Agent": "Mozilla/5.0 (compatible; Cloudflare-Pages-Asset-Proxy/1.0)",
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         },
         cf: { cacheTtl: 604800, cacheEverything: true },
       });
@@ -52,11 +52,12 @@ export const onRequestGet: PagesFunction = async (context) => {
   const path = url.pathname;
   const ct = guessContentType(path);
 
-  // 1. 静态语言包：主源 GitHub Raw（无并发 403 限流）+ 备源 jsDelivr，Cloudflare 边缘强缓存 7 天
+  // 1. 静态语言包：优先通过 Cloudflare Cache 命中，回源使用官方 pokerogue.net + GitHub Raw + jsDelivr 三重容灾
   if (path.startsWith("/locales/")) {
     const rel = path.slice("/locales/".length);
     return proxyWithFallback(
       [
+        `https://pokerogue.net/locales/${rel}`,
         `https://raw.githubusercontent.com/pagefaultgames/pokerogue-locales/main/${rel}`,
         `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-locales@main/${rel}`,
       ],
@@ -64,7 +65,7 @@ export const onRequestGet: PagesFunction = async (context) => {
     );
   }
 
-  // 2. 游戏美术/音频/字体等 32,800+ 资源：主源 GitHub Raw（无 jsDelivr 并发 403 限流）+ 备源 jsDelivr
+  // 2. 游戏美术/音频/字体等 32,800+ 资源：优先从官方 pokerogue.net 边缘节点拉取（零并发限流），兜底 GitHub Raw 与 jsDelivr
   const assetPrefixes = [
     "/images/",
     "/audio/",
@@ -82,6 +83,7 @@ export const onRequestGet: PagesFunction = async (context) => {
     const rel = path.replace(/^\/+/, "");
     return proxyWithFallback(
       [
+        `https://pokerogue.net/${rel}`,
         `https://raw.githubusercontent.com/pagefaultgames/pokerogue-assets/beta/${rel}`,
         `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-assets@beta/${rel}`,
       ],
