@@ -1,20 +1,70 @@
+async function proxyWithFallback(urls: string[], contentTypeHint?: string): Promise<Response> {
+  let lastRes: Response | null = null;
+  for (const upstream of urls) {
+    try {
+      const res = await fetch(upstream, {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (compatible; Cloudflare-Pages-Asset-Proxy/1.0)",
+        },
+        cf: { cacheTtl: 604800, cacheEverything: true },
+      });
+      if (res.ok) {
+        const headers = new Headers(res.headers);
+        headers.set("Access-Control-Allow-Origin", "*");
+        headers.set("Cache-Control", "public, max-age=604800, immutable");
+        if (contentTypeHint && (!headers.get("content-type") || headers.get("content-type")?.includes("text/plain"))) {
+          headers.set("Content-Type", contentTypeHint);
+        }
+        return new Response(res.body, { status: 200, headers });
+      }
+      lastRes = res;
+    } catch {
+      // try next mirror
+    }
+  }
+  return new Response(lastRes?.body ?? "Asset not found", {
+    status: lastRes?.status ?? 502,
+    headers: { "Access-Control-Allow-Origin": "*" },
+  });
+}
+
+function guessContentType(path: string): string | undefined {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".json")) return "application/json; charset=utf-8";
+  if (lower.endsWith(".png")) return "image/png";
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".wav")) return "audio/wav";
+  if (lower.endsWith(".mp3")) return "audio/mpeg";
+  if (lower.endsWith(".ogg") || lower.endsWith(".opus")) return "audio/ogg";
+  if (lower.endsWith(".m4a")) return "audio/mp4";
+  if (lower.endsWith(".ttf")) return "font/ttf";
+  if (lower.endsWith(".woff2")) return "font/woff2";
+  if (lower.endsWith(".js")) return "application/javascript; charset=utf-8";
+  if (lower.endsWith(".webmanifest")) return "application/manifest+json; charset=utf-8";
+  return undefined;
+}
+
 export const onRequestGet: PagesFunction = async (context) => {
   const { request, env } = context;
   const url = new URL(request.url);
   const path = url.pathname;
+  const ct = guessContentType(path);
 
-  // 1. 静态语言包代理至 pokerogue-locales@main（支持中英等全部语言）
+  // 1. 静态语言包：主源 GitHub Raw（无并发 403 限流）+ 备源 jsDelivr，Cloudflare 边缘强缓存 7 天
   if (path.startsWith("/locales/")) {
     const rel = path.slice("/locales/".length);
-    const upstream = `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-locales@main/${rel}`;
-    const res = await fetch(upstream, { cf: { cacheTtl: 86400, cacheEverything: true } });
-    const headers = new Headers(res.headers);
-    headers.set("Access-Control-Allow-Origin", "*");
-    headers.set("Cache-Control", "public, max-age=86400");
-    return new Response(res.body, { status: res.status, headers });
+    return proxyWithFallback(
+      [
+        `https://raw.githubusercontent.com/pagefaultgames/pokerogue-locales/main/${rel}`,
+        `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-locales@main/${rel}`,
+      ],
+      ct
+    );
   }
 
-  // 2. 游戏美术/音频/字体等 32,800+ 资源代理至 pokerogue-assets@beta，绕过 Pages 20,000 文件上限并保持同源加速
+  // 2. 游戏美术/音频/字体等 32,800+ 资源：主源 GitHub Raw（无 jsDelivr 并发 403 限流）+ 备源 jsDelivr
   const assetPrefixes = [
     "/images/",
     "/audio/",
@@ -30,14 +80,15 @@ export const onRequestGet: PagesFunction = async (context) => {
   ];
   if (assetPrefixes.some((p) => path === p || path.startsWith(p))) {
     const rel = path.replace(/^\/+/, "");
-    const upstream = `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-assets@beta/${rel}`;
-    const res = await fetch(upstream, { cf: { cacheTtl: 86400, cacheEverything: true } });
-    const headers = new Headers(res.headers);
-    headers.set("Access-Control-Allow-Origin", "*");
-    headers.set("Cache-Control", "public, max-age=86400");
-    return new Response(res.body, { status: res.status, headers });
+    return proxyWithFallback(
+      [
+        `https://raw.githubusercontent.com/pagefaultgames/pokerogue-assets/beta/${rel}`,
+        `https://cdn.jsdelivr.net/gh/pagefaultgames/pokerogue-assets@beta/${rel}`,
+      ],
+      ct
+    );
   }
 
-  // 3. 其余主程序 dist 静态文件通过 env.ASSETS.fetch 直接读取静态资产（严禁直接 fetch(request) 导致自身无限递归）
+  // 3. 其余主程序 dist 静态文件通过 env.ASSETS.fetch 直接读取静态资产
   return env.ASSETS.fetch(request);
 };
