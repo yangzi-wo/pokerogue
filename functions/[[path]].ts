@@ -1,4 +1,5 @@
-export const onRequestGet: PagesFunction = async ({ request }) => {
+export const onRequestGet: PagesFunction = async (context) => {
+  const { request, env } = context;
   const url = new URL(request.url);
   const path = url.pathname;
 
@@ -37,6 +38,6 @@ export const onRequestGet: PagesFunction = async ({ request }) => {
     return new Response(res.body, { status: res.status, headers });
   }
 
-  // 3. 其余主程序 dist 静态文件直接由 Cloudflare Pages 边缘节点返回
-  return (await fetch(request));
+  // 3. 其余主程序 dist 静态文件通过 env.ASSETS.fetch 直接读取静态资产（严禁直接 fetch(request) 导致自身无限递归）
+  return env.ASSETS.fetch(request);
 };
